@@ -1,0 +1,258 @@
+name: Deploy to GCP (Production)
+
+run-name: Deploy to production by @${{"{{"}} github.actor {{"}}"}}
+
+on:
+  workflow_dispatch:
+
+env:
+  # GCP Configuration
+  PROJECT_ID: ${{"{{"}} vars.GCP_PROJECT_ID {{"}}"}}
+  REGION: ${{"{{"}} vars.GCP_REGION {{"}}"}}
+  WORKLOAD_IDENTITY_PROVIDER: ${{"{{"}} vars.GCP_WORKLOAD_IDENTITY_PROVIDER {{"}}"}}
+  SERVICE_ACCOUNT: ${{"{{"}} vars.GCP_SERVICE_ACCOUNT {{"}}"}}
+
+  # Artifact Registry Configuration
+  ARTIFACT_REGISTRY_REPO: ${{"{{"}} github.event.repository.name {{"}}"}}
+  IMAGE_NAME: ${{"{{"}} github.event.repository.name {{"}}"}}
+
+  # IaC Repository Configuration
+  IAC_REPO: ${{"{{"}} vars.IAC_REPO {{"}}"}}
+  IAC_PROJECT_PATH: ${{"{{"}} vars.IAC_PROJECT_PATH {{"}}"}}
+  IAC_API_IMAGE_PATH: ${{"{{"}} vars.IAC_API_IMAGE_PATH {{"}}"}}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  validate-and-build:
+    name: Validate & Build Container Image
+    runs-on: ubuntu-latest
+    environment: prd
+
+    outputs:
+      image_tag: ${{"{{"}} steps.get_version.outputs.VERSION {{"}}"}}
+      image_uri: ${{"{{"}} steps.set_image_uri.outputs.image_uri {{"}}"}}
+      build_required: ${{"{{"}} steps.check_image.outputs.build_required {{"}}"}}
+
+    steps:
+      - name: Checkout source code at ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{"{{"}} github.ref {{"}}"}}
+          fetch-depth: 0
+
+      - name: Verify ref exists
+        run: |
+          REF="${{"{{"}} github.ref {{"}}"}}"
+          if ! git rev-parse "$REF" >/dev/null 2>&1; then
+            echo "❌ Error: Ref '$REF' does not exist in the repository"
+            exit 1
+          fi
+          echo "✅ Ref exists in repository: $REF"
+
+      - name: Determine version (tag or SHA)
+        id: get_version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="${GITHUB_SHA::7}"  # short SHA
+          fi
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{"{{"}} env.WORKLOAD_IDENTITY_PROVIDER {{"}}"}}
+          service_account: ${{"{{"}} env.SERVICE_ACCOUNT {{"}}"}}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Check if image exists in Artifact Registry
+        id: check_image
+        run: |
+          IMAGE_TAG="${{"{{"}} steps.get_version.outputs.VERSION {{"}}"}}"
+          FULL_IMAGE_PATH="${{"{{"}} env.REGION {{"}}"}}-docker.pkg.dev/${{"{{"}} env.PROJECT_ID {{"}}"}}/${{"{{"}} env.ARTIFACT_REGISTRY_REPO {{"}}"}}/${{"{{"}} env.IMAGE_NAME {{"}}"}}"
+
+          echo "Checking for image: ${FULL_IMAGE_PATH}:${IMAGE_TAG}"
+
+          if gcloud artifacts docker images describe "${FULL_IMAGE_PATH}:${IMAGE_TAG}" --quiet 2>/dev/null; then
+            echo "✅ Image already exists in registry. Build will be skipped."
+            echo "build_required=false" >> $GITHUB_OUTPUT
+          else
+            echo "🏗️ Image does not exist in registry. Build is required."
+            echo "build_required=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.check_image.outputs.build_required == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure Docker authentication for Artifact Registry
+        if: steps.check_image.outputs.build_required == 'true'
+        run: gcloud auth configure-docker ${{"{{"}} env.REGION {{"}}"}}-docker.pkg.dev
+
+      - name: Build and push Docker image
+        if: steps.check_image.outputs.build_required == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{"{{"}} env.REGION {{"}}"}}-docker.pkg.dev/${{"{{"}} env.PROJECT_ID {{"}}"}}/${{"{{"}} env.ARTIFACT_REGISTRY_REPO {{"}}"}}/${{"{{"}} env.IMAGE_NAME {{"}}"}}:${{"{{"}} steps.get_version.outputs.VERSION {{"}}"}}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            DEV_GITHUB_TOKEN=${{"{{"}} secrets.DEV_GITHUB_TOKEN {{"}}"}}
+            APP_VERSION=${{"{{"}} steps.get_version.outputs.VERSION {{"}}"}}
+
+      - name: Set image URI output
+        id: set_image_uri
+        run: |
+          IMAGE_URI="${{"{{"}} env.REGION {{"}}"}}-docker.pkg.dev/${{"{{"}} env.PROJECT_ID {{"}}"}}/${{"{{"}} env.ARTIFACT_REGISTRY_REPO {{"}}"}}/${{"{{"}} env.IMAGE_NAME {{"}}"}}:${{"{{"}} steps.get_version.outputs.VERSION {{"}}"}}"
+          echo "image_uri=${IMAGE_URI}" >> $GITHUB_OUTPUT
+          echo "Image URI: ${IMAGE_URI}"
+
+  update-iac:
+    name: Update IaC Repository
+    needs: [validate-and-build]
+    runs-on: ubuntu-latest
+    environment: prd
+    if: needs.validate-and-build.result == 'success'
+
+    env:
+      GITHUB_ACTOR_NAME: ${{"{{"}} github.actor {{"}}"}}
+      GITHUB_ACTOR_EMAIL: ${{"{{"}} github.actor {{"}}"}}@users.noreply.github.com
+
+    steps:
+      - name: Extract IAC_ORG and IAC_REPO_NAME
+        id: extract
+        run: |
+          IAC_REPO_ORG=$(echo "$IAC_REPO" | awk -F'/' '{print $1}')
+          IAC_REPO_NAME=$(echo "$IAC_REPO" | awk -F'/' '{print $2}')
+          echo "IAC_REPO_ORG=$IAC_REPO_ORG" >> $GITHUB_ENV
+          echo "IAC_REPO_NAME=$IAC_REPO_NAME" >> $GITHUB_ENV
+
+      - name: Generate a token
+        id: generate_token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{"{{"}} secrets.PULUMI_APP_ID {{"}}"}}
+          private-key: ${{"{{"}} secrets.PULUMI_APP_PRIVATE_KEY {{"}}"}}
+          owner: ${{"{{"}} env.IAC_REPO_ORG {{"}}"}}
+          repositories: ${{"{{"}} env.IAC_REPO_NAME {{"}}"}}
+
+      - name: Checkout IaC repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{"{{"}} env.IAC_REPO {{"}}"}}
+          token: ${{"{{"}} steps.generate_token.outputs.token {{"}}"}}
+          ref: main
+
+      - name: Update Pulumi config with new image
+        run: |
+          IMAGE_URI="${{"{{"}} needs.validate-and-build.outputs.image_uri {{"}}"}}"
+          IMAGE_TAG="${{"{{"}} needs.validate-and-build.outputs.image_tag {{"}}"}}"
+
+          # Configuration paths
+          IAC_REPO_PATH="${{"{{"}} env.IAC_PROJECT_PATH {{"}}"}}"
+          IMAGE_PATH="${{"{{"}} env.IAC_API_IMAGE_PATH {{"}}"}}"
+          CONFIG_FILE="${IAC_REPO_PATH}/Pulumi.prd.yaml"
+
+          echo "📝 Updating prd configuration:"
+          echo "  - File: ${CONFIG_FILE}"
+          echo "  - Path: ${IMAGE_PATH}"
+          echo "  - Image: ${IMAGE_URI}"
+
+          # Update the image in the config file using yq
+          yq eval "${IMAGE_PATH} = \"${IMAGE_URI}\"" -i "$CONFIG_FILE"
+
+          echo "✅ Configuration updated successfully"
+          echo ""
+          echo "📄 Updated config file:"
+          echo "---"
+          cat "$CONFIG_FILE"
+          echo "---"
+
+      - name: Create Pull Request
+        id: create_pr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{"{{"}} steps.generate_token.outputs.token {{"}}"}}
+          commit-message: |
+            🚀 Deploy {{ default "${{ github.event.repository.name }}" .ProjectName }} prd
+
+            Update image to ${{"{{"}} needs.validate-and-build.outputs.image_tag {{"}}"}}
+            Source ref: ${{"{{"}} github.ref {{"}}"}}
+          branch: deploy/prd/${{"{{"}} github.event.repository.name {{"}}"}}-${{"{{"}} needs.validate-and-build.outputs.image_tag {{"}}"}}
+          delete-branch: true
+          assignees: ${{"{{"}} env.GITHUB_ACTOR_NAME {{"}}"}}
+          committer: ${{"{{"}} env.GITHUB_ACTOR_NAME {{"}}"}} <${{"{{"}} env.GITHUB_ACTOR_EMAIL {{"}}"}}>
+          author: ${{"{{"}} env.GITHUB_ACTOR_NAME {{"}}"}} <${{"{{"}} env.GITHUB_ACTOR_EMAIL {{"}}"}}>
+          title: "🚀 Deploy {{ default "${{ github.event.repository.name }}" .ProjectName }} to prd (${{"{{"}} needs.validate-and-build.outputs.image_tag {{"}}"}})"
+          body: |
+            ## 🚀 Production Deployment Request
+
+            **Service**: {{ default "${{ github.event.repository.name }}" .ProjectName }}
+            **Environment**: `prd`
+            **Image Tag**: `${{"{{"}} needs.validate-and-build.outputs.image_tag {{"}}"}}`
+            **Build Status**: ${{"{{"}} needs.validate-and-build.outputs.build_required == 'true' && '🏗️ New image built' || '✅ Existing image reused' {{"}}"}}
+
+            ### 📦 Image Details
+
+            ```
+            ${{"{{"}} needs.validate-and-build.outputs.image_uri {{"}}"}}
+            ```
+
+            ### 📝 Source Information
+
+            - **Repository**: ${{"{{"}} github.repository {{"}}"}}
+            - **Source Ref**: `${{"{{"}} github.ref {{"}}"}}`
+            - **Image Tag**: `${{"{{"}} needs.validate-and-build.outputs.image_tag {{"}}"}}`
+            - **Triggered by**: @${{"{{"}} env.GITHUB_ACTOR_NAME {{"}}"}}
+            - **Workflow Run**: [View logs](${{"{{"}} github.server_url {{"}}"}}/${{"{{"}} github.repository {{"}}"}}/actions/runs/${{"{{"}} github.run_id {{"}}"}})
+
+            ### ✅ Next Steps
+
+            This PR will be auto-merged once all CI checks pass.
+          labels: |
+            deployment
+            prd
+            automated
+
+      - name: Enable auto-merge
+        if: steps.create_pr.outputs.pull-request-number != ''
+        run: |
+          gh pr merge ${{"{{"}} steps.create_pr.outputs.pull-request-number {{"}}"}} \
+            --repo ${{"{{"}} env.IAC_REPO {{"}}"}} \
+            --auto \
+            --squash \
+            --delete-branch
+          echo "✅ Auto-merge enabled for PR #${{"{{"}} steps.create_pr.outputs.pull-request-number {{"}}"}}"
+        env:
+          GH_TOKEN: ${{"{{"}} steps.generate_token.outputs.token {{"}}"}}
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "## 📊 Production Deployment Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Property | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|----------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Environment | \`prd\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image Tag | \`${{"{{"}} needs.validate-and-build.outputs.image_tag {{"}}"}}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image URI | \`${{"{{"}} needs.validate-and-build.outputs.image_uri {{"}}"}}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Build Required | \`${{"{{"}} needs.validate-and-build.outputs.build_required {{"}}"}}\` |" >> $GITHUB_STEP_SUMMARY
+
+          if [ "${{"{{"}} steps.create_pr.outputs['pull-request-number'] {{"}}"}}" != "" ]; then
+            echo "| Pull Request | [#${{"{{"}} steps.create_pr.outputs['pull-request-number'] {{"}}"}}](${{"{{"}} steps.create_pr.outputs['pull-request-url'] {{"}}"}}) |" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "✅ Pull request created successfully!" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "ℹ️ No changes detected - PR not created" >> $GITHUB_STEP_SUMMARY
+          fi

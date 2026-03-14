@@ -1,0 +1,125 @@
+name: Database Migration
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options:
+          - dev
+          - sit
+          - uat
+          - prd
+
+env:
+  PROJECT_ID: ${{"{{"}} vars.GCP_PROJECT_ID {{"}}"}}
+  REGION: ${{"{{"}} vars.GCP_REGION {{"}}"}}
+  DATABASE_NAME: ${{"{{"}} vars.DATABASE_NAME {{"}}"}}
+  MIGRATION_WORKLOAD_IDENTITY_PROVIDER: ${{"{{"}} vars.GCP_MIGRATION_WORKLOAD_IDENTITY_PROVIDER {{"}}"}}
+  MIGRATION_SERVICE_ACCOUNT: ${{"{{"}} vars.GCP_MIGRATION_SERVICE_ACCOUNT {{"}}"}}
+  DATABASE_INSTANCE: ${{"{{"}} vars.DATABASE_INSTANCE {{"}}"}}
+
+jobs:
+  migrate:
+    name: Run Database Migration
+    runs-on: ubuntu-latest
+    environment: ${{"{{"}} inputs.environment {{"}}"}}
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{"{{"}} env.PROJECT_ID {{"}}"}}
+          workload_identity_provider: ${{"{{"}} env.MIGRATION_WORKLOAD_IDENTITY_PROVIDER {{"}}"}}
+          service_account: ${{"{{"}} env.MIGRATION_SERVICE_ACCOUNT {{"}}"}}
+{{- if or (eq .Language "ts-node") (eq .Language "ts-next") }}
+{{- if eq .Spec.PackageManager "bun" }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+{{- else }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "{{ .Spec.NodeVersion }}"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+{{- end }}
+{{- else if eq .Language "golang" }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "{{ .Spec.GoVersion }}"
+{{- else if eq .Language "python" }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "{{ .Spec.PythonVersion }}"
+
+      - name: Install dependencies
+        run: |
+{{- if eq .Spec.PackageManager "requirements" }}
+          pip install -r requirements.txt
+{{- else }}
+          pip install poetry
+          poetry install
+{{- end }}
+{{- end }}
+
+      - name: Install Cloud SQL Proxy
+        run: |
+          curl -sSL https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.11.0/cloud-sql-proxy.linux.amd64 -o cloud-sql-proxy
+          chmod +x cloud-sql-proxy
+
+      - name: Run Migrations with Cloud SQL Proxy
+        env:
+          DATABASE_URI: "${{"{{"}} secrets.DATABASE_URI {{"}}"}}/${{"{{"}} env.DATABASE_NAME {{"}}"}}"
+        run: |
+          ./cloud-sql-proxy ${{"{{"}} env.PROJECT_ID {{"}}"}}:${{"{{"}} env.REGION {{"}}"}}:${{"{{"}} env.DATABASE_INSTANCE {{"}}"}} --port 5432 &
+
+          for i in {1..10}; do
+            nc -z 127.0.0.1 5432 && echo "Proxy ready" && break
+            echo "Waiting for proxy..."
+            sleep 3
+          done
+{{- if or (eq .Language "ts-node") (eq .Language "ts-next") }}
+{{- if eq .Spec.PackageManager "bun" }}
+
+          bun run db:migrate
+{{- else }}
+
+          pnpm run db:migrate
+{{- end }}
+{{- else if eq .Language "golang" }}
+
+          go run ./cmd/migrate
+{{- else if eq .Language "python" }}
+{{- if eq .Spec.PackageManager "requirements" }}
+
+          python -m alembic upgrade head
+{{- else }}
+
+          poetry run python -m alembic upgrade head
+{{- end }}
+{{- end }}

@@ -1,0 +1,97 @@
+{{- if eq .Spec.PackageManager "requirements" -}}
+FROM python:{{ .Spec.PythonVersion }}-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# Install system dependencies if needed
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies in a virtual env (cache layer)
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy source
+COPY . .
+
+# --- Runtime ---
+FROM python:{{ .Spec.PythonVersion }}-slim
+
+ARG APP_VERSION=unknown
+ENV APP_VERSION=${APP_VERSION}
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /app
+
+# Create non-root user
+RUN groupadd -r app && useradd -r -g app app
+
+# Copy virtualenv and source
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /app .
+{{- range .Spec.DockerCopies }}
+COPY --from=builder /app/{{ .Src }} {{ .Dst }}
+{{- end }}
+
+USER app
+
+EXPOSE {{ .Spec.Port }}
+{{- else -}}
+FROM python:{{ .Spec.PythonVersion }}-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Install Poetry
+RUN pip install --no-cache-dir poetry && \
+    poetry config virtualenvs.in-project true
+
+# Install dependencies first (cache layer)
+COPY pyproject.toml poetry.lock* ./
+RUN poetry install --no-root --only main
+
+# Copy source
+COPY . .
+RUN poetry install --only main
+
+# --- Runtime ---
+FROM python:{{ .Spec.PythonVersion }}-slim
+
+ARG APP_VERSION=unknown
+ENV APP_VERSION=${APP_VERSION}
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# Create non-root user
+RUN groupadd -r app && useradd -r -g app app
+
+# Copy virtualenv and source
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app .
+{{- range .Spec.DockerCopies }}
+COPY --from=builder /app/{{ .Src }} {{ .Dst }}
+{{- end }}
+
+USER app
+
+EXPOSE {{ .Spec.Port }}
+{{- end }}

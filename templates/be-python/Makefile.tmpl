@@ -1,0 +1,99 @@
+APP_NAME := {{ default "app" .ProjectName }}
+REGISTRY := {{ default "localhost" .Registry }}
+VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+
+.PHONY: build test lint format run docker-build docker-push clean
+{{- if eq .Spec.PackageManager "requirements" }}
+
+build:
+	pip install -r requirements.txt
+
+test:
+	python -m pytest -v --cov
+
+lint:
+	ruff check .
+	ruff format --check .
+
+format:
+	ruff format .
+	ruff check --fix .
+
+run:
+	python -m {{ (index .Spec.Entrypoints 0).Path }}
+{{- if gt (len .Spec.Entrypoints) 1 }}
+
+# --- Run specific entrypoints ---
+{{- range .Spec.Entrypoints }}
+.PHONY: run-{{ .Name }}
+run-{{ .Name }}:
+	python -m {{ .Path }}
+{{- end }}
+{{- end }}
+{{- else }}
+
+build:
+	poetry build
+
+test:
+	poetry run pytest -v --cov
+
+lint:
+	poetry run ruff check .
+	poetry run ruff format --check .
+
+format:
+	poetry run ruff format .
+	poetry run ruff check --fix .
+
+run:
+	poetry run python -m {{ (index .Spec.Entrypoints 0).Path }}
+{{- if gt (len .Spec.Entrypoints) 1 }}
+
+# --- Run specific entrypoints ---
+{{- range .Spec.Entrypoints }}
+.PHONY: run-{{ .Name }}
+run-{{ .Name }}:
+	poetry run python -m {{ .Path }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+docker-build:
+	docker build -t $(REGISTRY)/$(APP_NAME):$(VERSION) .
+
+docker-push:
+	docker push $(REGISTRY)/$(APP_NAME):$(VERSION)
+
+clean:
+	rm -rf dist/ .venv/ __pycache__/ .pytest_cache/ .ruff_cache/
+
+# --- mks (make-standard) ---
+.PHONY: mks-update
+mks-update:
+	@bash scripts/mks-setup.sh latest
+
+mks-update@%:
+	@bash scripts/mks-setup.sh $*
+
+# --- Git hooks ---
+.PHONY: setup-hooks
+setup-hooks:
+	@mkdir -p .git/hooks
+	@for f in scripts/*; do \
+		hook=$$(basename "$$f" .sh); \
+		printf '#!/bin/bash\nexec bash %s\n' "$$f" > .git/hooks/$$hook; \
+		chmod +x .git/hooks/$$hook; \
+		echo "Installed git hook: $$hook"; \
+	done
+
+# --- User extensions ---
+-include Makefile.custom
+-include *.mk
+
+# --- Dynamic script targets ---
+SCRIPTS := $(wildcard scripts/*.sh)
+SCRIPT_TARGETS := $(patsubst scripts/%.sh,%,$(SCRIPTS))
+.PHONY: $(SCRIPT_TARGETS)
+$(SCRIPT_TARGETS): %: scripts/%.sh
+	@bash $<

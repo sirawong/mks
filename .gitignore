@@ -1,0 +1,44 @@
+# Binaries
+mks
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Build output
+/dist/
+/bin/
+
+# Test
+*.test
+*.out
+coverage.html
+
+# Go workspace
+go.work
+go.work.sum
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# mks backups
+.mks
+*.bak
+
+# Env
+.env
+.env.*
+
+# Temp
+/tmp/
+PLAN.md
+cli.md

@@ -1,0 +1,81 @@
+APP_NAME := {{ default "app" .ProjectName }}
+REGISTRY := {{ default "localhost" .Registry }}
+VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+
+.PHONY: build test lint format dev docker-build docker-push clean
+{{- if eq .Spec.PackageManager "bun" }}
+
+build:
+	bun run build
+
+test:
+	bun test
+
+lint:
+	bun run lint
+
+format:
+	bunx prettier --write .
+
+dev:
+	bun run dev
+{{- else }}
+
+build:
+	pnpm run build
+
+test:
+	pnpm test
+
+lint:
+	pnpm run lint
+
+format:
+	pnpm exec prettier --write .
+
+dev:
+	pnpm run dev
+{{- end }}
+
+docker-build:
+	docker build -t $(REGISTRY)/$(APP_NAME):$(VERSION) .
+
+docker-push:
+	docker push $(REGISTRY)/$(APP_NAME):$(VERSION)
+
+clean:
+{{- if eq .Spec.FrontendFramework "nextjs" }}
+	rm -rf .next/ node_modules/ out/
+{{- else }}
+	rm -rf dist/ node_modules/
+{{- end }}
+
+# --- mks (make-standard) ---
+.PHONY: mks-update
+mks-update:
+	@bash scripts/mks-setup.sh latest
+
+mks-update@%:
+	@bash scripts/mks-setup.sh $*
+
+# --- Git hooks ---
+.PHONY: setup-hooks
+setup-hooks:
+	@mkdir -p .git/hooks
+	@for f in scripts/*; do \
+		hook=$$(basename "$$f" .sh); \
+		printf '#!/bin/bash\nexec bash %s\n' "$$f" > .git/hooks/$$hook; \
+		chmod +x .git/hooks/$$hook; \
+		echo "Installed git hook: $$hook"; \
+	done
+
+# --- User extensions ---
+-include Makefile.custom
+-include *.mk
+
+# --- Dynamic script targets ---
+SCRIPTS := $(wildcard scripts/*.sh)
+SCRIPT_TARGETS := $(patsubst scripts/%.sh,%,$(SCRIPTS))
+.PHONY: $(SCRIPT_TARGETS)
+$(SCRIPT_TARGETS): %: scripts/%.sh
+	@bash $<

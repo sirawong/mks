@@ -1,0 +1,113 @@
+#!/bin/bash
+set -e
+
+# mks-setup.sh — Install or update mks CLI
+# Usage: bash scripts/mks-setup.sh [version]
+#   version: e.g. v1.0.0, latest (default: latest)
+
+REPO="sirawong/mks"
+VERSION="${1:-latest}"
+
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+NC='\033[0m'
+
+info()  { echo -e "${GREEN}[mks]${NC} $*"; }
+warn()  { echo -e "${YELLOW}[mks]${NC} $*"; }
+error() { echo -e "${RED}[mks]${NC} $*" >&2; }
+
+# --- Setup GOPRIVATE & git insteadOf (idempotent) ---
+setup_env() {
+    # GOPRIVATE
+    current_goprivate=$(go env GOPRIVATE 2>/dev/null || echo "")
+    if ! echo "$current_goprivate" | grep -q "github.com/sirawong"; then
+        if [ -n "$current_goprivate" ]; then
+            go env -w GOPRIVATE="${current_goprivate},github.com/sirawong/*"
+        else
+            go env -w GOPRIVATE="github.com/sirawong/*"
+        fi
+        info "Set GOPRIVATE to include github.com/sirawong/*"
+    fi
+
+    # git config url.insteadOf
+    if ! git config --global --get url."git@github.com:".insteadOf >/dev/null 2>&1; then
+        git config --global url."git@github.com:".insteadOf "https://github.com/"
+        info "Set git config url.insteadOf for SSH"
+    fi
+}
+
+# --- Install gh CLI if missing ---
+ensure_gh() {
+    if command -v gh >/dev/null 2>&1; then
+        return 0
+    fi
+
+    warn "gh CLI not found, installing..."
+    if command -v brew >/dev/null 2>&1; then
+        brew install gh
+    elif command -v apt-get >/dev/null 2>&1; then
+        (type -p wget >/dev/null || sudo apt-get install -y wget) \
+            && sudo mkdir -p -m 755 /etc/apt/keyrings \
+            && out=$(mktemp) && wget -nv -O"$out" https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+            && cat "$out" | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
+            && sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+            && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
+            && sudo apt-get update \
+            && sudo apt-get install -y gh
+    else
+        error "Cannot auto-install gh. Please install manually: https://cli.github.com"
+        exit 1
+    fi
+}
+
+# --- Install via go install ---
+install_via_go() {
+    local version="$1"
+    if [ "$version" = "latest" ]; then
+        info "Installing mks via go install (latest)..."
+        go install "github.com/${REPO}@latest"
+    else
+        info "Installing mks via go install (${version})..."
+        go install "github.com/${REPO}@${version}"
+    fi
+}
+
+# --- Install via gh release download ---
+install_via_gh() {
+    local version="$1"
+    ensure_gh
+
+    OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+    ARCH=$(uname -m | sed 's/x86_64/amd64/' | sed 's/aarch64/arm64/')
+    PATTERN="mks-${OS}-${ARCH}"
+
+    INSTALL_DIR="${GOPATH:-$HOME/go}/bin"
+    mkdir -p "$INSTALL_DIR"
+    INSTALL_PATH="${INSTALL_DIR}/mks"
+
+    if [ "$version" = "latest" ]; then
+        info "Downloading mks via gh release (latest)..."
+        gh release download --repo "$REPO" --pattern "$PATTERN" --output "$INSTALL_PATH" --clobber
+    else
+        info "Downloading mks via gh release (${version})..."
+        gh release download "$version" --repo "$REPO" --pattern "$PATTERN" --output "$INSTALL_PATH" --clobber
+    fi
+
+    chmod +x "$INSTALL_PATH"
+    info "Installed to ${INSTALL_PATH}"
+}
+
+# --- Main ---
+if command -v go >/dev/null 2>&1; then
+    setup_env
+    if go env GOPRIVATE 2>/dev/null | grep -q "sirawong"; then
+        install_via_go "$VERSION"
+    else
+        install_via_gh "$VERSION"
+    fi
+else
+    install_via_gh "$VERSION"
+fi
+
+info "mks updated: $(mks --version 2>/dev/null || echo 'done')"

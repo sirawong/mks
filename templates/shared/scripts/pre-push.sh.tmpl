@@ -1,0 +1,15 @@
+#!/bin/bash
+set -e
+
+echo "🔍 Running pre-push checks..."
+
+echo "🧹 Running lint..."
+make lint
+
+echo "🧪 Running tests..."
+make test
+
+echo "🔨 Running build..."
+make build
+
+echo "✅ All pre-push checks passed!"

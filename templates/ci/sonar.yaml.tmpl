@@ -1,0 +1,46 @@
+name: 🔍 SonarQube Analysis
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  sonarqube:
+    name: 🔍 SonarQube Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🔍 SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{"{{"}} secrets.SONAR_TOKEN {{"}}"}}
+          SONAR_HOST_URL: ${{"{{"}} secrets.SONAR_HOST_URL {{"}}"}}
+        with:
+          args: >
+            -Dsonar.projectKey=${{"{{"}} vars.SONAR_PROJECT_KEY {{"}}"}}
+            -Dsonar.sources={{ .Features.CICD.SonarConfig.Sources }}
+            -Dsonar.exclusions={{ .Features.CICD.SonarConfig.Exclusions }}
+            -Dsonar.test.inclusions={{ .Features.CICD.SonarConfig.TestInclusion }}
+{{- if eq .Language "golang" }}
+            -Dsonar.go.coverage.reportPaths=coverage.out
+{{- else if or (eq .Language "ts-node") (eq .Language "ts-next") }}
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
+{{- else if eq .Language "python" }}
+            -Dsonar.python.coverage.reportPaths=coverage.xml
+{{- end }}
+{{- if .Features.CICD.SonarConfig.QualityGate }}
+
+      - name: 🚦 Quality Gate Check
+        uses: SonarSource/sonarqube-quality-gate-action@v1
+        timeout-minutes: 5
+        env:
+          SONAR_TOKEN: ${{"{{"}} secrets.SONAR_TOKEN {{"}}"}}
+{{- end }}

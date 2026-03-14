@@ -1,0 +1,66 @@
+# === mks Managed .gitignore ===
+
+# mks backups
+.mks
+*.bak
+
+# Environment
+.env
+.env.*
+{{- if eq .Language "golang" }}
+
+# Go
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.html
+go.work
+go.work.sum
+vendor/
+{{- end }}
+{{- if eq .Language "python" }}
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+{{- end }}
+{{- if or (eq .Language "ts-node") (eq .Language "ts-next") }}
+
+# Node.js
+node_modules/
+dist/
+*.tsbuildinfo
+.eslintcache
+{{- end }}
+{{- if eq .Language "ts-next" }}
+
+# Next.js
+.next/
+out/
+{{- end }}
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+ENV_JS_PATH="/usr/share/nginx/html/env.js"
+
+echo "window._env_ = {" > $ENV_JS_PATH
+
+for var in $(printenv | grep '^VITE_' | awk -F= '{print $1}'); do
+  value=$(printenv "$var" | sed 's/"/\\"/g')
+  echo "  $var: \"$value\"," >> $ENV_JS_PATH
+done
+
+echo "};" >> $ENV_JS_PATH
+
+exec "$@"

@@ -1,0 +1,43 @@
+FROM golang:{{ .Spec.GoVersion }}-alpine AS builder
+
+ARG APP_VERSION=unknown
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+
+WORKDIR /app
+
+# Install build dependencies
+RUN apk add --no-cache git ca-certificates
+
+# Download dependencies first (cache layer)
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+
+# Copy source and build
+COPY . .
+{{- range .Spec.Entrypoints }}
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w -X main.version=${APP_VERSION}" -o /app/{{ .Name }} {{ .Path }}
+{{- end }}
+
+# --- Runtime ---
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates wget \
+    && addgroup -S app && adduser -S -G app app
+
+ARG APP_VERSION=unknown
+ENV APP_VERSION=${APP_VERSION}
+{{- range .Spec.Entrypoints }}
+
+COPY --from=builder /app/{{ .Name }} /{{ .Name }}
+{{- end }}
+{{- range .Spec.DockerCopies }}
+COPY --from=builder /app/{{ .Src }} {{ .Dst }}
+{{- end }}
+
+USER app
+
+EXPOSE {{ .Spec.Port }}
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:{{ .Spec.Port }}/health || exit 1
